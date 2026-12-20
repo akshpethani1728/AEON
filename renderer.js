@@ -55,9 +55,12 @@
       this.popups = [];
       this.motes = [];
       this.loopHighlights = [];
+      this.constellationBlooms = [];
       this.glassTheme = false;
 
       this.hoverCell = null; // { r, c }
+      this.touchCell = null; // single-tile touch feedback
+      this.touchPulse = 0;
       this.palette = { primary: '#0f766e', secondary: '#1d4ed8' };
       this.targetPalette = { primary: '#0f766e', secondary: '#1d4ed8' };
       this.colorWaves = [];
@@ -152,98 +155,110 @@
     }
 
     onLoopResolved(res, game) {
-      const { clearedCells, cyclePaths, gained, tags, respawnIndices } = res;
+      const { clearedCells, cyclePaths, respawnIndices } = res;
       const has = (key) => (game && typeof game.hasFeature === 'function' ? game.hasFeature(key) : true);
 
-      for (const t of clearedCells) {
-        this.tileAnims.delete(t.id);
-        if (has('motes') && this.motes.length < 24) {
-          const { x, y } = this.cellCenter(t.r, t.c);
-          this.motes.push({
-            x,
-            y,
-            vx: (Math.random() - 0.5) * 90,
-            vy: -60 - Math.random() * 80,
-            tx: this.width * 0.5 + (Math.random() - 0.5) * 40,
-            ty: -18,
-            life: 1.0,
-            color: t.gold ? '#a16207' : this.palette.secondary,
-          });
-        }
-      }
-
-      // Stagger the entrance of every fresh tile so the new matrix blooms in
-      // behind the fading loop trace instead of snapping into place.
-      const respawn = respawnIndices || clearedCells.map((t) => idxOf(t.r, t.c));
-      let spawnOrder = 0;
-      for (const idx of respawn) {
-        const tile = game && game.grid ? game.grid[idx] : null;
-        if (!tile) continue;
-        const angle = (tile.rot || 0) * (Math.PI / 2);
-        const spin = (spawnOrder % 2 === 0 ? -1 : 1) * 0.55;
-        this.tileAnims.set(tile.id, {
-          angle,
-          targetAngle: angle,
-          scale: 0,
-          flash: 0,
-          alpha: 0,
-          spawnDelay: 0.26 + spawnOrder * 0.024,
-          spawnElapsed: 0,
-          spawnDur: 0.34,
-          spawnFrom: 0.52,
-          spawnSpin: spin,
-          extraRot: spin,
-        });
-        spawnOrder++;
-      }
-
+      let cx = 0;
+      let cy = 0;
       if (clearedCells.length > 0) {
-        let cx = 0;
-        let cy = 0;
         for (const t of clearedCells) {
+          this.tileAnims.delete(t.id);
           const p = this.cellCenter(t.r, t.c);
           cx += p.x;
           cy += p.y;
         }
         cx /= clearedCells.length;
         cy /= clearedCells.length;
+      }
 
+      // New tiles phase in radially from the loop centroid, with no spin and a
+      // tight stagger so the board settles inside the same fast beat as the snap.
+      const respawn = respawnIndices || clearedCells.map((t) => idxOf(t.r, t.c));
+      const ordered = [];
+      for (const idx of respawn) {
+        const tile = game && game.grid ? game.grid[idx] : null;
+        if (!tile) continue;
+        const p = this.cellCenter(tile.r, tile.c);
+        ordered.push({ tile, d: (p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy) });
+      }
+      ordered.sort((a, b) => a.d - b.d);
+      const total = ordered.length;
+      for (let i = 0; i < total; i++) {
+        const tile = ordered[i].tile;
+        const angle = (tile.rot || 0) * (Math.PI / 2);
+        const delay = 0.10 + (total > 1 ? (i / (total - 1)) * 0.12 : 0);
+        this.tileAnims.set(tile.id, {
+          angle,
+          targetAngle: angle,
+          scale: 0,
+          flash: 0,
+          alpha: 0,
+          spawnDelay: delay,
+          spawnElapsed: 0,
+          spawnDur: 0.18,
+          spawnFrom: 0.72,
+          spawnSpin: 0,
+          extraRot: 0,
+        });
+      }
+
+      if (clearedCells.length > 0) {
         const c1 = this.palette.primary;
         const c2 = this.palette.secondary;
-        const colors = [
-          c1,
-          c2,
-          lerpHex(c1, '#f59e0b', 0.68),
-          lerpHex(c2, '#22d3ee', 0.58),
-        ];
+        const loopTags = res.tags || [];
+        const isGold = loopTags.some((t) => t.includes('GOLD'));
+        const isSupernova = loopTags.some((t) => t.includes('SUPERNOVA'));
+        const colors = isGold
+          ? ['#b45309', '#d97706', '#f59e0b', '#fbbf24']
+          : isSupernova
+          ? ['#b91c1c', '#e11d48', '#be123c', '#fb7185']
+          : [c1, c2, lerpHex(c1, '#f59e0b', 0.68), lerpHex(c2, '#22d3ee', 0.58)];
+
+        const jumpLimit = this.cellSize * 1.5;
+        let wrapX = false;
+        let wrapY = false;
+        for (const path of cyclePaths || []) {
+          const count = path.length;
+          for (let i = 0; i < count; i++) {
+            const a = path[i];
+            const b = path[(i + 1) % count];
+            const pa = this.cellCenter(Math.floor(a / GRID_SIZE), a % GRID_SIZE);
+            const pb = this.cellCenter(Math.floor(b / GRID_SIZE), b % GRID_SIZE);
+            if (Math.abs(pa.x - pb.x) > jumpLimit) wrapX = true;
+            if (Math.abs(pa.y - pb.y) > jumpLimit) wrapY = true;
+          }
+        }
 
         this.loopHighlights.push({
           cells: clearedCells.map((t) => ({ ...t })),
           paths: (cyclePaths || []).map((p) => p.slice()),
           centroid: { x: cx, y: cy },
-          label: `${clearedCells.length}-CELL LOOP`,
           life: 1,
-          duration: 0.68,
+          duration: has('pulse') ? 0.40 : 0.46,
           color: c1,
           color2: c2,
           colors,
           chromatic: has('burst'),
           speedLayers: has('pulse'),
           afterimage: has('ghost'),
+          gold: isGold,
+          supernova: isSupernova,
+          multi: (cyclePaths || []).length > 1,
+          portalX: wrapX,
+          portalY: wrapY,
+          perimeter: wrapX && wrapY,
         });
 
-        if (has('popups')) {
-          this.popups.push({
-            x: cx,
-            y: cy,
-            text: `+${gained}`,
-            sub: tags && tags.length > 0 ? tags[0] : '',
-            life: 1.0,
-            color: tags.includes('SUPERNOVA!')
-              ? '#b91c1c'
-              : tags.some((x) => x.includes('GOLD'))
-              ? '#a16207'
-              : c1,
+        if (res.constellationBloom) {
+          const b = res.constellationBloom;
+          const p = this.cellCenter(b.r, b.c);
+          this.constellationBlooms.push({
+            x: p.x,
+            y: p.y,
+            life: 1,
+            color: c1,
+            color2: c2,
+            bonus: b.bonus,
           });
         }
       }
@@ -276,6 +291,10 @@
         secondary: lerpHex(this.palette.secondary, this.targetPalette.secondary, morph),
       };
       this.boardFlash = Math.max(0, this.boardFlash - dt * 1.7);
+      if (this.touchPulse > 0) {
+        this.touchPulse = Math.max(0, this.touchPulse - dt * 4.5);
+        if (this.touchPulse <= 0) this.touchCell = null;
+      }
 
       const aliveIds = new Set();
 
@@ -285,19 +304,18 @@
         let anim = this.tileAnims.get(t.id);
         if (!anim) {
           const baseAngle = (t.rot || 0) * (Math.PI / 2);
-          const spin = ((t.r + t.c) % 2 === 0 ? -1 : 1) * 0.35;
           anim = {
             angle: baseAngle,
             targetAngle: baseAngle,
             scale: 0,
             flash: 0,
             alpha: 0,
-            spawnDelay: Math.min(0.28, (t.r + t.c) * 0.018),
+            spawnDelay: Math.min(0.14, (t.r + t.c) * 0.008),
             spawnElapsed: 0,
-            spawnDur: 0.3,
-            spawnFrom: 0.55,
-            spawnSpin: spin,
-            extraRot: spin,
+            spawnDur: 0.2,
+            spawnFrom: 0.78,
+            spawnSpin: 0,
+            extraRot: 0,
           };
           this.tileAnims.set(t.id, anim);
         }
@@ -382,8 +400,15 @@
       // Update loop-creation highlights
       for (let i = this.loopHighlights.length - 1; i >= 0; i--) {
         const h = this.loopHighlights[i];
-        h.life -= dt / (h.duration || 0.58);
+        h.life -= dt / (h.duration || 0.46);
         if (h.life <= 0) this.loopHighlights.splice(i, 1);
+      }
+
+      // Update constellation blooms
+      for (let i = this.constellationBlooms.length - 1; i >= 0; i--) {
+        const b = this.constellationBlooms[i];
+        b.life -= dt * 2.2;
+        if (b.life <= 0) this.constellationBlooms.splice(i, 1);
       }
 
       // Update popups
@@ -427,10 +452,9 @@
         ctx.fill();
       }
 
-      // 2. Toroidal Edge Portal markers (Epoch 5+)
-      if (toroidal) {
-        this.drawPortalMarkers(ctx);
-      }
+      // 2. Seam markers: paired opposite edges hint at wrapped loops
+      this.drawPortalMarkers(ctx, toroidal);
+      this.drawSeamSpark(ctx);
 
       // 3. Temporal Echo ghost cells (Epoch 4+)
       if (game.echoes && game.echoes.length > 0) {
@@ -503,6 +527,11 @@
         this.drawTile(ctx, tile, anim, compSize);
       }
 
+      // 6b. Constellation stars and the hover/touch seam whisper
+      this.drawConstellations(ctx, game);
+      this.drawFlowWhisper(ctx, game);
+      this.drawTouchHalo(ctx);
+
       // 7. Starter first-move beacon (only before first move)
       if (game.moves === 0 && game.loopsClosed === 0 && game.beacon) {
         const { x, y } = this.cellCenter(game.beacon.r, game.beacon.c);
@@ -527,10 +556,13 @@
         ctx.restore();
       }
 
-      // 8b. Loop creation highlight (shows the closed loop before the new tiles settle)
+      // 8b. Fast Continuum Snap loop animation
       for (const h of this.loopHighlights) {
         this.drawLoopHighlight(ctx, h);
       }
+
+      // 8c. Aeon Constellation bloom
+      this.drawConstellationBlooms(ctx);
 
       // 9. Loop light pulses
       for (const p of this.pulses) {
@@ -594,30 +626,266 @@
       ctx.restore();
     }
 
-    drawPortalMarkers(ctx) {
-      const pulse = 0.35 + 0.25 * Math.sin(this.time * 2.8);
+    drawPortalMarkers(ctx, toroidal) {
+      const active = !!toroidal;
+      const alpha = active ? 0.58 : 0.16;
+      const pulse = active ? 0.72 + 0.28 * Math.sin(this.time * 2.8) : 1;
+      const tick = Math.max(4, this.cellSize * 0.075);
       ctx.save();
-      ctx.strokeStyle = rgba(this.palette.secondary, pulse);
-      ctx.lineWidth = 2;
-
+      ctx.lineWidth = active ? 2 : 1.2;
+      ctx.lineCap = 'round';
       for (let i = 0; i < GRID_SIZE; i++) {
         const cx = this.boardX + (i + 0.5) * this.cellSize;
         const cy = this.boardY + (i + 0.5) * this.cellSize;
-        const tick = 5;
-        // Top & Bottom border ticks
+        const seamColor = i % 2 === 0 ? this.palette.primary : this.palette.secondary;
+        ctx.strokeStyle = rgba(seamColor, alpha * pulse);
         ctx.beginPath();
-        ctx.moveTo(cx - tick, this.boardY - 4);
-        ctx.lineTo(cx + tick, this.boardY - 4);
-        ctx.moveTo(cx - tick, this.boardY + this.boardSize + 4);
-        ctx.lineTo(cx + tick, this.boardY + this.boardSize + 4);
-        // Left & Right border ticks
-        ctx.moveTo(this.boardX - 4, cy - tick);
-        ctx.lineTo(this.boardX - 4, cy + tick);
-        ctx.moveTo(this.boardX + this.boardSize + 4, cy - tick);
-        ctx.lineTo(this.boardX + this.boardSize + 4, cy + tick);
+        ctx.moveTo(cx - tick, this.boardY - 5);
+        ctx.lineTo(cx + tick, this.boardY - 5);
+        ctx.moveTo(cx - tick, this.boardY + this.boardSize + 5);
+        ctx.lineTo(cx + tick, this.boardY + this.boardSize + 5);
+        ctx.moveTo(this.boardX - 5, cy - tick);
+        ctx.lineTo(this.boardX - 5, cy + tick);
+        ctx.moveTo(this.boardX + this.boardSize + 5, cy - tick);
+        ctx.lineTo(this.boardX + this.boardSize + 5, cy + tick);
         ctx.stroke();
+        if (active) {
+          ctx.beginPath();
+          ctx.moveTo(cx - tick * 0.45, this.boardY - 5);
+          ctx.lineTo(cx, this.boardY + 1);
+          ctx.lineTo(cx + tick * 0.45, this.boardY - 5);
+          ctx.moveTo(cx - tick * 0.45, this.boardY + this.boardSize + 5);
+          ctx.lineTo(cx, this.boardY + this.boardSize - 1);
+          ctx.lineTo(cx + tick * 0.45, this.boardY + this.boardSize + 5);
+          ctx.moveTo(this.boardX - 5, cy - tick * 0.45);
+          ctx.lineTo(this.boardX + 1, cy);
+          ctx.lineTo(this.boardX - 5, cy + tick * 0.45);
+          ctx.moveTo(this.boardX + this.boardSize + 5, cy - tick * 0.45);
+          ctx.lineTo(this.boardX + this.boardSize - 1, cy);
+          ctx.lineTo(this.boardX + this.boardSize + 5, cy + tick * 0.45);
+          ctx.stroke();
+        }
       }
       ctx.restore();
+    }
+
+    drawSeamSpark(ctx) {
+      const cycle = (this.time % 11) / 11;
+      if (cycle > 0.26) return;
+      const t = cycle / 0.26;
+      const ease = t * t * (3 - 2 * t);
+      const x0 = this.boardX;
+      const y0 = this.boardY;
+      const s = this.boardSize;
+      const d = ease * s * 4;
+      let x;
+      let y;
+      let px;
+      let py;
+      if (d < s) {
+        x = x0 + d;
+        y = y0;
+        px = x - s * 0.04;
+        py = y;
+      } else if (d < s * 2) {
+        x = x0 + s;
+        y = y0 + (d - s);
+        px = x;
+        py = y - s * 0.04;
+      } else if (d < s * 3) {
+        x = x0 + s - (d - s * 2);
+        y = y0 + s;
+        px = x + s * 0.04;
+        py = y;
+      } else {
+        x = x0;
+        y = y0 + s - (d - s * 3);
+        px = x;
+        py = y + s * 0.04;
+      }
+      const fade = Math.sin(t * Math.PI);
+      ctx.save();
+      ctx.strokeStyle = rgba(this.palette.secondary, 0.35 * fade);
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+      ctx.fillStyle = rgba(this.palette.primary, 0.65 * fade);
+      ctx.beginPath();
+      ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    strokeWrappedPath(ctx, pa, pb, width, color, alpha, dash) {
+      if (alpha <= 0.001) return;
+      const horizontal = Math.abs(pa.x - pb.x) >= Math.abs(pa.y - pb.y);
+      const outside = this.cellSize * 0.34;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pa.x, pa.y);
+      if (horizontal) {
+        const edgeY =
+          (pa.y + pb.y) * 0.5 < this.boardY + this.boardSize * 0.5
+            ? this.boardY - outside
+            : this.boardY + this.boardSize + outside;
+        const midX = (pa.x + pb.x) * 0.5;
+        ctx.quadraticCurveTo(pa.x, edgeY, midX, edgeY);
+        ctx.quadraticCurveTo(pb.x, edgeY, pb.x, pb.y);
+      } else {
+        const edgeX =
+          (pa.x + pb.x) * 0.5 < this.boardX + this.boardSize * 0.5
+            ? this.boardX - outside
+            : this.boardX + this.boardSize + outside;
+        const midY = (pa.y + pb.y) * 0.5;
+        ctx.quadraticCurveTo(edgeX, pa.y, edgeX, midY);
+        ctx.quadraticCurveTo(edgeX, pb.y, pb.x, pb.y);
+      }
+      if (dash) ctx.setLineDash(dash);
+      ctx.strokeStyle = rgba(color, alpha);
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawFlowWhisper(ctx, game) {
+      const cell = this.touchCell || this.hoverCell;
+      if (!cell || !game || !game.grid) return;
+      const tile = game.grid[idxOf(cell.r, cell.c)];
+      if (!tile || tile.shape === 'LOCKED' || tile.shape === 'SINGULARITY') return;
+      const ports = getPorts(tile);
+      if (!ports.length) return;
+      const dirs = [
+        { dr: -1, dc: 0 },
+        { dr: 0, dc: 1 },
+        { dr: 1, dc: 0 },
+        { dr: 0, dc: -1 },
+      ];
+      const { x, y } = this.cellCenter(cell.r, cell.c);
+      const half = this.cellSize * 0.5;
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (const port of ports) {
+        const d = dirs[port];
+        const ex = x + d.dc * (half - 2);
+        const ey = y + d.dr * (half - 2);
+        const sx = x + d.dc * this.cellSize * 0.12;
+        const sy = y + d.dr * this.cellSize * 0.12;
+        ctx.setLineDash([3, 4]);
+        ctx.strokeStyle = rgba(this.palette.primary, 0.22);
+        ctx.lineWidth = Math.max(1.2, this.cellSize * 0.035);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        const atEdge =
+          (d.dr === -1 && cell.r === 0) ||
+          (d.dr === 1 && cell.r === GRID_SIZE - 1) ||
+          (d.dc === -1 && cell.c === 0) ||
+          (d.dc === 1 && cell.c === GRID_SIZE - 1);
+        if (atEdge) {
+          let or = cell.r;
+          let oc = cell.c;
+          if (d.dr === -1) or = GRID_SIZE - 1;
+          else if (d.dr === 1) or = 0;
+          else if (d.dc === -1) oc = GRID_SIZE - 1;
+          else if (d.dc === 1) oc = 0;
+          const op = this.cellCenter(or, oc);
+          this.strokeWrappedPath(
+            ctx,
+            { x: ex, y: ey },
+            op,
+            Math.max(1.2, this.cellSize * 0.032),
+            this.palette.secondary,
+            0.26,
+            [4, 5]
+          );
+        }
+      }
+      ctx.restore();
+    }
+
+    drawTouchHalo(ctx) {
+      if (!this.touchCell) return;
+      const p = Math.max(0, this.touchPulse || 0);
+      if (p <= 0.01) return;
+      const { x, y } = this.cellCenter(this.touchCell.r, this.touchCell.c);
+      const gap = Math.max(4, this.cellSize * 0.08);
+      const s = this.cellSize - gap;
+      ctx.save();
+      this.drawRoundedRect(ctx, x - s * 0.5, y - s * 0.5, s, s, Math.max(6, this.cellSize * 0.14));
+      ctx.fillStyle = rgba(this.palette.primary, 0.1 * p);
+      ctx.fill();
+      ctx.strokeStyle = rgba(this.palette.primary, 0.55 * p);
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawConstellations(ctx, game) {
+      if (game && typeof game.hasFeature === 'function' && !game.hasFeature('popups')) return;
+      const stars = game && game.constellationStars;
+      if (!stars || stars.length === 0) return;
+      const pts = stars.map((st) => ({ ...this.cellCenter(st.r, st.c), ttl: st.ttl }));
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 5]);
+      for (let i = 0; i < pts.length; i++) {
+        for (let j = i + 1; j < pts.length; j++) {
+          if (
+            Math.max(Math.abs(pts[i].x - pts[j].x), Math.abs(pts[i].y - pts[j].y)) <=
+            this.cellSize * 3.05
+          ) {
+            ctx.strokeStyle = rgba(this.palette.secondary, 0.16);
+            ctx.beginPath();
+            ctx.moveTo(pts[i].x, pts[i].y);
+            ctx.lineTo(pts[j].x, pts[j].y);
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.setLineDash([]);
+      for (const p of pts) {
+        const fade = Math.min(1, p.ttl / 3);
+        const pulse = 0.85 + 0.15 * Math.sin(this.time * 2 + p.x * 0.02);
+        const r = this.cellSize * 0.085 * pulse;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = rgba(this.palette.secondary, 0.5 * fade);
+        ctx.fillRect(-r, -r, r * 2, r * 2);
+        ctx.restore();
+        ctx.fillStyle = rgba(this.palette.primary, 0.55 * fade);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(1.2, this.cellSize * 0.025), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    drawConstellationBlooms(ctx) {
+      for (const b of this.constellationBlooms) {
+        const life = Math.max(0, b.life);
+        const t = 1 - life;
+        const ease = 1 - Math.pow(1 - t, 3);
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(t * 0.7);
+        ctx.lineCap = 'round';
+        for (let k = 0; k < 3; k++) {
+          const r = this.cellSize * (0.38 + ease * (1.0 + k * 0.22));
+          const a0 = k * 2.1 + t * 1.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, a0, a0 + Math.PI * 1.15);
+          ctx.strokeStyle = rgba(k % 2 === 0 ? b.color : b.color2, life * 0.42 * (1 - k * 0.15));
+          ctx.lineWidth = Math.max(1.2, this.cellSize * 0.045);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
     }
 
     drawEchoes(ctx, echoes) {
@@ -929,31 +1197,55 @@
     }
 
     drawLoopHighlight(ctx, h) {
-      const duration = h.duration || 0.68;
+      const duration = h.duration || 0.46;
       const elapsed = (1 - h.life) * duration;
       const age = 1 - h.life;
-      const fadeIn = Math.min(1, age / 0.07);
-      const fadeOut = Math.min(1, h.life / 0.22);
-      const glow = Math.max(0, Math.min(fadeIn, fadeOut));
-      if (glow <= 0) return;
+      const fadeIn = Math.min(1, age / 0.05);
+      if (fadeIn <= 0) return;
 
-      const pop = 1 + 0.025 * Math.sin(Math.min(1, age / 0.22) * Math.PI);
+      const clamp01 = (v) => Math.max(0, Math.min(1, v));
+      const easeInOut = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+      const glow = Math.max(0, Math.min(1, h.life / 0.14)) * fadeIn;
       const jumpLimit = this.cellSize * 1.5;
       const colors =
         h.colors && h.colors.length
           ? h.colors
           : [h.color || this.palette.primary, h.color2 || this.palette.secondary];
       const paths = (h.paths || []).filter((p) => p && p.length >= 2);
+      const cx = h.centroid ? h.centroid.x : this.boardX + this.boardSize * 0.5;
+      const cy = h.centroid ? h.centroid.y : this.boardY + this.boardSize * 0.5;
+
+      const trace = clamp01(elapsed / 0.13);
+      const snap = easeInOut(clamp01((elapsed - 0.10) / 0.14));
+      const ribbonAlpha = fadeIn * clamp01((0.32 - elapsed) / 0.10);
+      const oldAlpha = fadeIn * clamp01((0.22 - elapsed) / 0.12);
 
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
-      // Loop Afterimage: a thin, slightly displaced echo of the loop trace.
-      if (h.afterimage) {
-        const after = Math.min(1, h.life / 0.5) * fadeIn;
-        if (after > 0.01) {
-          const off = this.cellSize * 0.045 * (0.5 + age);
+      // The old conduits stay crisp for the first beat, then hand off to the snap.
+      if (oldAlpha > 0.01) {
+        for (let i = 0; i < h.cells.length; i++) {
+          const t = h.cells[i];
+          const { x, y } = this.cellCenter(t.r, t.c);
+          const color = t.gold
+            ? '#b45309'
+            : this.sampleLoopColor(colors, i / Math.max(1, h.cells.length));
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate((t.rot || 0) * (Math.PI / 2));
+          ctx.globalAlpha = oldAlpha;
+          this.drawConduitGeometry(ctx, t.shape, this.cellSize, color, 1.05);
+          ctx.restore();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      if (ribbonAlpha > 0.01) {
+        // Loop Afterimage: a thin, slightly displaced echo of the ribbon.
+        if (h.afterimage) {
+          const off = this.cellSize * (0.035 + 0.025 * snap);
           ctx.save();
           ctx.translate(off, off * 0.6);
           for (const path of paths) {
@@ -963,89 +1255,159 @@
               const b = path[(i + 1) % count];
               const pa = this.cellCenter(Math.floor(a / GRID_SIZE), a % GRID_SIZE);
               const pb = this.cellCenter(Math.floor(b / GRID_SIZE), b % GRID_SIZE);
-              if (Math.abs(pa.x - pb.x) > jumpLimit || Math.abs(pa.y - pb.y) > jumpLimit) continue;
+              const portal =
+                Math.abs(pa.x - pb.x) > jumpLimit || Math.abs(pa.y - pb.y) > jumpLimit;
               const color = this.sampleLoopColor(colors, i / count);
-              this.strokeLoopSegment(ctx, pa, pb, color, Math.max(1.2, this.cellSize * 0.028), 0.24 * after);
+              const width = Math.max(1.2, this.cellSize * 0.028);
+              if (portal) {
+                this.strokeWrappedPath(ctx, pa, pb, width, color, 0.16 * ribbonAlpha, null);
+              } else {
+                this.strokeLoopSegment(ctx, pa, pb, color, width, 0.16 * ribbonAlpha);
+              }
             }
           }
           ctx.restore();
         }
-      }
 
-      // Multi-colour traversal ribbon: every edge gets its own hue and halo.
-      for (const path of paths) {
-        const count = path.length;
-        for (let i = 0; i < count; i++) {
-          const a = path[i];
-          const b = path[(i + 1) % count];
-          const pa = this.cellCenter(Math.floor(a / GRID_SIZE), a % GRID_SIZE);
-          const pb = this.cellCenter(Math.floor(b / GRID_SIZE), b % GRID_SIZE);
-          if (Math.abs(pa.x - pb.x) > jumpLimit || Math.abs(pa.y - pb.y) > jumpLimit) continue;
-          const color = this.sampleLoopColor(colors, i / count);
-          this.strokeLoopSegment(ctx, pa, pb, color, this.cellSize * 0.34 * pop, 0.13 * glow);
-          this.strokeLoopSegment(ctx, pa, pb, color, this.cellSize * 0.16 * pop, 0.4 * glow);
-          this.strokeLoopSegment(
-            ctx,
-            pa,
-            pb,
-            lerpHex(color, '#ffffff', 0.2),
-            Math.max(1.5, this.cellSize * 0.058 * pop),
-            0.94 * glow
-          );
+        // One ribbon traces the loop, contracts slightly on the snap, then fades.
+        for (const path of paths) {
+          const count = path.length;
+          for (let i = 0; i < count; i++) {
+            const segStart = i / count;
+            if (trace <= segStart) break;
+            const a = path[i];
+            const b = path[(i + 1) % count];
+            let pa = this.cellCenter(Math.floor(a / GRID_SIZE), a % GRID_SIZE);
+            let pb = this.cellCenter(Math.floor(b / GRID_SIZE), b % GRID_SIZE);
+            const portal =
+              Math.abs(pa.x - pb.x) > jumpLimit || Math.abs(pa.y - pb.y) > jumpLimit;
+            if (!portal) {
+              const frac = clamp01((trace - segStart) * count);
+              if (frac < 1) {
+                pb = { x: lerp(pa.x, pb.x, frac), y: lerp(pa.y, pb.y, frac) };
+              }
+              const cont = 1 - 0.07 * snap;
+              pa = { x: cx + (pa.x - cx) * cont, y: cy + (pa.y - cy) * cont };
+              pb = { x: cx + (pb.x - cx) * cont, y: cy + (pb.y - cy) * cont };
+            }
+            const color = this.sampleLoopColor(colors, i / count);
+            if (portal) {
+              this.strokeWrappedPath(
+                ctx,
+                pa,
+                pb,
+                this.cellSize * 0.3,
+                color,
+                0.1 * ribbonAlpha,
+                null
+              );
+              this.strokeWrappedPath(
+                ctx,
+                pa,
+                pb,
+                this.cellSize * 0.15,
+                color,
+                0.35 * ribbonAlpha,
+                null
+              );
+              this.strokeWrappedPath(
+                ctx,
+                pa,
+                pb,
+                Math.max(1.4, this.cellSize * 0.052),
+                lerpHex(color, '#ffffff', 0.22),
+                0.92 * ribbonAlpha,
+                null
+              );
+            } else {
+              this.strokeLoopSegment(
+                ctx,
+                pa,
+                pb,
+                color,
+                this.cellSize * 0.3,
+                0.1 * ribbonAlpha
+              );
+              this.strokeLoopSegment(
+                ctx,
+                pa,
+                pb,
+                color,
+                this.cellSize * 0.15,
+                0.35 * ribbonAlpha
+              );
+              this.strokeLoopSegment(
+                ctx,
+                pa,
+                pb,
+                lerpHex(color, '#ffffff', 0.22),
+                Math.max(1.4, this.cellSize * 0.052),
+                0.92 * ribbonAlpha
+              );
+            }
+          }
+        }
+
+        // One tracer rides the ribbon; it is gone by the time the ring expands.
+        if (elapsed <= 0.18) {
+          const u = clamp01(elapsed / 0.14);
+          for (const path of paths) {
+            this.drawLoopTracer(ctx, path, u, colors[0], 0.82, ribbonAlpha, jumpLimit);
+          }
         }
       }
 
-      // The old conduits stay crisp, tinted along the loop's colour ramp.
-      for (let i = 0; i < h.cells.length; i++) {
-        const t = h.cells[i];
-        const { x, y } = this.cellCenter(t.r, t.c);
-        const color = t.gold ? '#b45309' : this.sampleLoopColor(colors, i / Math.max(1, h.cells.length));
+      // Quiet shock ring expands from the loop centroid.
+      const ringT = clamp01((elapsed - 0.1) / 0.18);
+      if (ringT > 0 && ringT < 1) {
+        const ringColor = h.gold
+          ? '#d97706'
+          : h.supernova
+          ? '#e11d48'
+          : h.color2 || this.palette.secondary;
+        const ringAlpha = h.supernova ? 0.42 : 0.28;
+        ctx.beginPath();
+        ctx.arc(cx, cy, this.cellSize * (0.45 + ringT), 0, Math.PI * 2);
+        ctx.strokeStyle = rgba(ringColor, (1 - ringT) * ringAlpha);
+        ctx.lineWidth = Math.max(1.2, this.cellSize * 0.035 * (1 - ringT * 0.5));
+        ctx.stroke();
+        if (h.multi) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, this.cellSize * (0.25 + ringT * 0.8), 0, Math.PI * 2);
+          ctx.strokeStyle = rgba(colors[1 % colors.length], (1 - ringT) * 0.2);
+          ctx.lineWidth = Math.max(1, this.cellSize * 0.025 * (1 - ringT * 0.5));
+          ctx.stroke();
+        }
+      }
+
+      // Corner-spanning loops pull a brief current around the whole board edge.
+      if (h.perimeter && glow > 0.01) {
         ctx.save();
-        ctx.translate(x, y);
-        ctx.rotate((t.rot || 0) * (Math.PI / 2));
-        ctx.globalAlpha = glow;
-        this.drawConduitGeometry(ctx, t.shape, this.cellSize, color, 1.05);
+        const inset = this.cellSize * 0.05;
+        this.drawRoundedRect(
+          ctx,
+          this.boardX + inset,
+          this.boardY + inset,
+          this.boardSize - inset * 2,
+          this.boardSize - inset * 2,
+          Math.max(8, this.cellSize * 0.18)
+        );
+        ctx.setLineDash([this.cellSize * 0.35, this.cellSize * 0.5]);
+        ctx.lineDashOffset = -elapsed * this.cellSize * 7;
+        ctx.strokeStyle = rgba(colors[1 % colors.length], 0.32 * glow);
+        ctx.lineWidth = Math.max(1.4, this.cellSize * 0.04);
+        ctx.stroke();
         ctx.restore();
       }
-      ctx.globalAlpha = 1;
 
-      // Tracers at different speeds and hues travel the loop at once.
-      const specs = [
-        { speed: 0.95, offset: 0.05, size: 1.0, color: 0 },
-        { speed: 1.55, offset: 0.37, size: 0.84, color: 1 },
-        { speed: 2.2, offset: 0.69, size: 0.72, color: 2 },
-      ];
-      if (h.chromatic) {
-        specs.push({ speed: 1.85, offset: 0.82, size: 0.66, color: 3 });
-      }
-      if (h.speedLayers) {
-        specs.push(
-          { speed: 2.95, offset: 0.22, size: 0.6, color: 1 },
-          { speed: 1.25, offset: 0.56, size: 0.68, color: 0 }
-        );
-      }
-
-      for (const path of paths) {
-        for (const spec of specs) {
-          const color = colors[spec.color % colors.length];
-          const u = elapsed * spec.speed + spec.offset;
-          this.drawLoopTracer(ctx, path, u, color, spec.size, glow, jumpLimit);
-        }
-      }
-
-      // Quiet size label just above the loop's top row.
-      if (h.centroid && h.life > 0.1) {
-        let topY = h.centroid.y;
-        for (const t of h.cells) {
-          const p = this.cellCenter(t.r, t.c);
-          if (p.y < topY) topY = p.y;
-        }
-        const labelY = Math.max(this.boardY + this.cellSize * 0.38, topY - this.cellSize * 0.7);
-        ctx.globalAlpha = glow * 0.88;
-        ctx.textAlign = 'center';
-        ctx.font = `700 ${Math.max(9, Math.round(this.cellSize * 0.19))}px monospace`;
-        ctx.fillStyle = '#0f172a';
-        ctx.fillText(h.label, h.centroid.x, labelY);
+      // Small afterglow dot lingers at the centroid as the new tiles settle.
+      const afterT =
+        clamp01((elapsed - 0.22) / 0.08) * clamp01((duration - elapsed) / 0.12);
+      if (afterT > 0.01) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.max(2, this.cellSize * 0.055), 0, Math.PI * 2);
+        ctx.fillStyle = rgba(h.gold ? '#f59e0b' : colors[0], 0.45 * afterT);
+        ctx.fill();
       }
 
       ctx.restore();

@@ -20,6 +20,9 @@
     { size: 10, unlockId: 'loops_40' },
   ];
 
+  const CONSTELLATION_TTL = 12;
+  const CONSTELLATION_LINK_RANGE = 3;
+
   function activeOffset(size) {
     return Math.floor((GRID_SIZE - size) / 2);
   }
@@ -233,7 +236,7 @@
   const FEATURE_LABELS = {
     burst: 'Chromatic Tracers',
     ghost: 'Loop Afterimage',
-    popups: 'Score Popups',
+    popups: 'Constellation Stars',
     pulse: 'Speed Layers',
     straight: 'Straight Conduits',
     tee: 'Tee Conduits',
@@ -255,6 +258,7 @@
       portalLoops: 0,
       curveLoops: 0,
       bigLoops: 0,
+      constellationBlooms: 0,
     };
   }
 
@@ -639,6 +643,16 @@
       this.counters = { ...makeDefaultCounters(), ...(s.counters || {}) };
       this.features = computeFeatures(this.discoveries);
       this.echoes = Array.isArray(s.echoes) ? s.echoes : [];
+      this.constellationStars = Array.isArray(s.constellationStars)
+        ? s.constellationStars
+            .filter((st) => st && Number.isFinite(st.r) && Number.isFinite(st.c))
+            .slice(-6)
+            .map((st) => ({
+              r: Math.max(0, Math.min(GRID_SIZE - 1, Math.round(st.r))),
+              c: Math.max(0, Math.min(GRID_SIZE - 1, Math.round(st.c))),
+              ttl: Math.max(1, Math.min(CONSTELLATION_TTL, Number(st.ttl) || CONSTELLATION_TTL)),
+            }))
+        : [];
       this.loopHistory = Array.isArray(s.loopHistory) ? s.loopHistory.slice(-30) : [];
       this.nextTileId = s.nextTileId || 200;
       this.boardTier =
@@ -688,6 +702,7 @@
       this.counters = makeDefaultCounters();
       this.features = computeFeatures(this.discoveries);
       this.echoes = Array.isArray(s.echoes) ? s.echoes : [];
+      this.constellationStars = [];
       this.loopHistory = [];
       this.nextTileId = s.nextTileId || 200;
 
@@ -840,6 +855,7 @@
         counters: { ...this.counters },
         loopHistory: this.loopHistory,
         echoes: this.echoes,
+        constellationStars: (this.constellationStars || []).map((st) => ({ r: st.r, c: st.c, ttl: st.ttl })),
         nextTileId: this.nextTileId,
         grid: this.grid.map((t) => ({
           id: t.id,
@@ -866,6 +882,7 @@
       this.counters = makeDefaultCounters();
       this.features = new Set();
       this.echoes = []; // { cells: number[], ttl: number }
+      this.constellationStars = []; // { r, c, ttl } fading loop-centroid stars
       this.loopHistory = []; // { length, gained, epoch }
       this.nextTileId = 1;
       this.grid = new Array(GRID_SIZE * GRID_SIZE);
@@ -1043,6 +1060,12 @@
         this.echoes = this.echoes.filter((e) => e.ttl > 0);
       }
 
+      // Tick constellation stars (they linger for a few moves)
+      if (this.constellationStars && this.constellationStars.length > 0) {
+        for (const st of this.constellationStars) st.ttl--;
+        this.constellationStars = this.constellationStars.filter((st) => st.ttl > 0);
+      }
+
       const analysis = analyzeBoard(this.grid, this.isToroidalActive());
       this.boardAnalysis = analysis;
 
@@ -1063,6 +1086,46 @@
         loopClosed: true,
         ...resolution,
       };
+    }
+
+    recordConstellation(cycleIndices, clearedSet) {
+      if (!this.hasFeature('popups')) return { star: null, bloom: null };
+      if (!cycleIndices || cycleIndices.length === 0) return { star: null, bloom: null };
+      let sr = 0;
+      let sc = 0;
+      for (const idx of cycleIndices) {
+        const [r, c] = rcOf(idx);
+        sr += r;
+        sc += c;
+      }
+      const star = {
+        r: Math.round(sr / cycleIndices.length),
+        c: Math.round(sc / cycleIndices.length),
+        ttl: CONSTELLATION_TTL,
+      };
+      const near = this.constellationStars.filter(
+        (st) => Math.max(Math.abs(st.r - star.r), Math.abs(st.c - star.c)) <= CONSTELLATION_LINK_RANGE
+      );
+      let bloom = null;
+      if (near.length >= 2) {
+        const linked = near.slice(0, 2);
+        const bonus = 20 + linked.length * 8;
+        const candidates = this.grid.filter((t) => {
+          if (!t || t.shape === 'LOCKED' || t.shape === 'SINGULARITY' || t.gold) return false;
+          if (clearedSet && clearedSet.has(idxOf(t.r, t.c))) return false;
+          return Math.max(Math.abs(t.r - star.r), Math.abs(t.c - star.c)) <= CONSTELLATION_LINK_RANGE + 1;
+        });
+        if (candidates.length > 0) {
+          const pick = candidates[Math.floor(Math.random() * candidates.length)];
+          pick.gold = true;
+        }
+        this.constellationStars = this.constellationStars.filter((st) => !linked.includes(st));
+        this.counters.constellationBlooms++;
+        bloom = { r: star.r, c: star.c, bonus, linked: linked.length };
+      }
+      this.constellationStars.push(star);
+      if (this.constellationStars.length > 6) this.constellationStars.shift();
+      return { star, bloom };
     }
 
     resolveClosedLoop(analysis, rotatedTiles) {
@@ -1130,7 +1193,12 @@
         tags.push('CONTAINMENT');
       }
 
-      const gained = Math.round(basePoints * multiplier);
+      const constellation = this.recordConstellation(cycleIndices, clearedSet);
+      if (constellation.bloom) {
+        tags.push('CONSTELLATION');
+      }
+
+      const gained = Math.round(basePoints * multiplier) + (constellation.bloom ? constellation.bloom.bonus : 0);
       this.resonance += gained;
       this.loopsClosed++;
       if (length > this.longestLoop) this.longestLoop = length;
@@ -1267,6 +1335,7 @@
         boardExpanded,
         boardTier: this.boardTier,
         boardSize: this.getActiveSize(),
+        constellationBloom: constellation.bloom,
         analysis: this.boardAnalysis,
       };
     }

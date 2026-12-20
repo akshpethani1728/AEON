@@ -217,7 +217,7 @@
     } else {
       hintLineEl.style.opacity = '';
       hintLineEl.classList.remove('faded');
-      hintLineEl.textContent = 'Click to rotate · Right-click to reverse · Close a loop to begin';
+      hintLineEl.textContent = 'Tap or click to rotate · Right-click to reverse · Close a loop to begin';
     }
   }
 
@@ -391,6 +391,7 @@
       ['Supernovas', game.counters.supernovas, '#be123c'],
       ['Echo cascades', game.counters.echoCascades, '#047857'],
       ['Portal loops', game.counters.portalLoops, '#be185d'],
+      ['Constellation blooms', game.counters.constellationBlooms || 0, '#7c3aed'],
       ['Pure curve loops', game.counters.curveLoops, '#0e7490'],
     ];
     const techMax = Math.max(...techItems.map((item) => item[1]), 1);
@@ -660,21 +661,97 @@
   }
 
   // Event Listeners
+  const TOUCH_SLOP = 10;
+  let touchGesture = null;
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   canvas.addEventListener('pointerdown', (e) => {
     if (!codexModal.classList.contains('hidden')) return;
+    if (e.pointerType === 'touch') {
+      if (e.isPrimary === false) return;
+      const cell = renderer.hitTest(e.clientX, e.clientY);
+      renderer.hoverCell = null;
+      if (!cell) {
+        touchGesture = null;
+        renderer.touchCell = null;
+        renderer.touchPulse = 0;
+        return;
+      }
+      touchGesture = {
+        id: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        cell,
+        moved: false,
+      };
+      renderer.touchCell = cell;
+      renderer.touchPulse = 1;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      if (e.cancelable) e.preventDefault();
+      return;
+    }
     const isCCW = e.button === 2 || e.shiftKey;
     if (e.button !== 0 && e.button !== 2) return;
     handleBoardClick(e.clientX, e.clientY, isCCW ? -1 : 1);
   });
 
   canvas.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch') {
+      if (touchGesture && e.pointerId === touchGesture.id) {
+        const dx = e.clientX - touchGesture.x;
+        const dy = e.clientY - touchGesture.y;
+        if (dx * dx + dy * dy > TOUCH_SLOP * TOUCH_SLOP) {
+          touchGesture.moved = true;
+          renderer.touchCell = null;
+          renderer.touchPulse = 0;
+        }
+      }
+      return;
+    }
     renderer.hoverCell = renderer.hitTest(e.clientX, e.clientY);
   });
 
-  canvas.addEventListener('pointerleave', () => {
+  canvas.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'touch') {
+      const g = touchGesture;
+      touchGesture = null;
+      if (g && g.id === e.pointerId && !g.moved) {
+        const dx = e.clientX - g.x;
+        const dy = e.clientY - g.y;
+        if (dx * dx + dy * dy <= TOUCH_SLOP * TOUCH_SLOP) {
+          renderer.touchCell = g.cell;
+          renderer.touchPulse = 1;
+          handleBoardClick(g.x, g.y, 1);
+        }
+      }
+      try {
+        if (canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
+          canvas.releasePointerCapture(e.pointerId);
+        }
+      } catch (_) {}
+      return;
+    }
+  });
+
+  canvas.addEventListener('pointercancel', (e) => {
+    if (e.pointerType === 'touch') {
+      if (touchGesture && touchGesture.id === e.pointerId) touchGesture = null;
+      renderer.touchCell = null;
+      renderer.touchPulse = 0;
+      return;
+    }
     renderer.hoverCell = null;
+  });
+
+  canvas.addEventListener('pointerleave', (e) => {
+    if (e.pointerType === 'touch') return;
+    renderer.hoverCell = null;
+  });
+
+  canvas.addEventListener('lostpointercapture', (e) => {
+    if (touchGesture && touchGesture.id === e.pointerId) touchGesture = null;
   });
 
   btnSound.addEventListener('click', () => {
@@ -720,7 +797,10 @@
     renderer.motes = [];
     renderer.colorWaves = [];
     renderer.loopHighlights = [];
+    renderer.constellationBlooms = [];
     renderer.boardFlash = 0;
+    renderer.touchCell = null;
+    renderer.touchPulse = 0;
     saveGame();
     syncHUD();
     closeCodex();
