@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AEON // ∞</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="ambient-bg" aria-hidden="true">
+    <div class="bg-scene">
+      <div class="bg-grid"></div>
+      <div class="bg-ring bg-ring-a"></div>
+      <div class="bg-ring bg-ring-b"></div>
+      <div class="bg-ring bg-ring-c"></div>
+      <div class="bg-gyro bg-gyro-a"></div>
+      <div class="bg-gyro bg-gyro-b"></div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Minimal Top Telemetry & Milestone Bar -->
+    <header class="hud-top">
+      <div class="hud-brand">
+        <div class="brand-mark">AEON <span class="infinity-glyph">∞</span></div>
+        <div class="epoch-pill" id="epoch-label">EPOCH 0 · GENESIS</div>
+      </div>
+
+      <div class="milestone-center">
+        <div class="milestone-meta">
+          <span class="next-label" id="next-anomaly-label">NEXT ANOMALY · ???</span>
+          <span class="milestone-numbers" id="milestone-numbers">0 / 50</span>
+        </div>
+        <div class="milestone-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="milestone-fill" id="milestone-fill"></div>
+          <div class="milestone-glow" id="milestone-glow"></div>
+        </div>
+      </div>
+
+      <div class="hud-stats">
+        <div class="stat-item">
+          <span class="stat-label">RESONANCE</span>
+          <span class="stat-value" id="stat-resonance">0</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">LOOPS</span>
+          <span class="stat-value" id="stat-loops">0</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Single-Puzzle Stage -->
+    <main class="stage-wrap">
+      <div class="toast-layer" aria-live="polite">
+        <div class="anomaly-toast" id="anomaly-toast">
+          <div class="toast-kicker" id="toast-kicker">ANOMALY AWAKENED</div>
+          <div class="toast-title" id="toast-title">Chromatic Dualism</div>
+          <div class="toast-desc" id="toast-desc">Gold conduits amplify closed loops.</div>
+        </div>
+      </div>
+
+      <div class="board-stage" id="board-stage">
+        <canvas id="game-canvas" aria-label="Endless 2D Loop Puzzle"></canvas>
+      </div>
+    </main>
+
+    <!-- Minimal Bottom Dock -->
+    <footer class="hud-bottom">
+      <div class="dock-left">
+        <button class="icon-btn" id="btn-sound" type="button" data-tooltip="Mute sound (M)" aria-label="Mute sound" aria-pressed="true">
+          <svg class="icon-svg" id="icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg class="icon-svg hidden" id="icon-sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+        </button>
+        <button class="icon-btn" id="btn-fullscreen" type="button" data-tooltip="Fullscreen (F)" aria-label="Enter fullscreen" aria-pressed="false">
+          <svg class="icon-svg" id="icon-fs-enter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3"></path>
+            <path d="M21 8V5a2 2 0 0 0-2-2h-3"></path>
+            <path d="M3 16v3a2 2 0 0 0 2 2h3"></path>
+            <path d="M16 21h3a2 2 0 0 0 2-2v-3"></path>
+          </svg>
+          <svg class="icon-svg hidden" id="icon-fs-exit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 3v3a2 2 0 0 1-2 2H3"></path>
+            <path d="M21 8h-3a2 2 0 0 1-2-2V3"></path>
+            <path d="M3 16h3a2 2 0 0 1 2 2v3"></path>
+            <path d="M16 21v-3a2 2 0 0 1 2-2h3"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="hint-line" id="hint-line">
+        Click to rotate · Right-click to reverse · Close a loop to begin
+      </div>
+
+      <div class="dock-right">
+        <button class="codex-btn archive-btn" id="btn-codex" type="button" data-tooltip="Continuum archive (C)" aria-label="Open Continuum Archive" aria-haspopup="dialog" aria-controls="codex-modal" aria-expanded="false">
+          <span class="codex-dot hidden" id="codex-dot"></span>
+          <svg class="icon-svg-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5V5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"></path>
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          </svg>
+          <span id="codex-count">ARCHIVE · 1/8</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Sleek Minimal Archive Modal -->
+  <div class="modal-backdrop hidden" id="codex-modal" role="dialog" aria-modal="true" aria-labelledby="codex-modal-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker">CONTINUUM ARCHIVE</div>
+          <h2 class="modal-title" id="codex-modal-title">Anomalies &amp; Achievements</h2>
+        </div>
+        <button class="icon-btn" id="btn-close-codex" type="button" data-tooltip="Close Archive (Esc)" aria-label="Close Archive">
+          <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <section class="codex-section">
+          <div class="section-head">
+            <span>PROGRESS OVERVIEW</span>
+            <span class="section-sub" id="codex-overview-sub">0% complete</span>
+          </div>
+          <div class="overview-grid" id="codex-overview"></div>
+        </section>
+
+        <section class="codex-section">
+          <div class="section-head">
+            <span>PROGRESSION ANALYTICS</span>
+            <span class="section-sub" id="codex-analytics-sub">Live telemetry</span>
+          </div>
+          <div class="chart-grid" id="codex-charts"></div>
+        </section>
+
+        <section class="codex-section">
+          <div class="section-head">
+            <span>ACTIVE PHENOMENA</span>
+            <span class="section-sub" id="codex-epoch-sub">Epoch 0</span>
+          </div>
+          <div class="anomaly-grid" id="codex-anomalies"></div>
+        </section>
+
+        <section class="codex-section">
+          <div class="section-head">
+            <span>ACHIEVEMENTS</span>
+            <span class="section-sub" id="codex-secrets-sub">0 / 46</span>
+          </div>
+          <div class="secrets-grid" id="codex-secrets"></div>
+        </section>
+
+        <section class="codex-section">
+          <div class="section-head">
+            <span>TELEMETRY</span>
+          </div>
+          <div class="telemetry-row" id="codex-telemetry"></div>
+        </section>
+      </div>
+
+      <div class="modal-footer">
+        <span class="controls-note">Left-click: CW · Right-click / Shift: CCW · M: Mute · F: Fullscreen · C: Archive</span>
+        <button class="reset-btn" id="btn-reset" type="button" title="Erase all progress">Reset Continuum</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="celebrate-layer" id="celebrate-layer" aria-live="polite">
+    <div class="celebrate-card">
+      <div class="celebrate-kicker" id="celebrate-kicker">MILESTONE</div>
+      <div class="celebrate-title" id="celebrate-title"></div>
+      <div class="celebrate-desc" id="celebrate-desc"></div>
+    </div>
+  </div>
+
+  <script defer src="audio.js"></script>
+  <script defer src="game-core.js"></script>
+  <script defer src="renderer.js"></script>
+  <script defer src="main.js"></script>
+</body>
+</html>
